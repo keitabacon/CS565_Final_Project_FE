@@ -1,18 +1,15 @@
 @page "/information"
 @rendermode InteractiveServer
-@using System.Text.Json
-@inject Microsoft.AspNetCore.Hosting.IWebHostEnvironment WebHostEnvironment
-@* Enable these directives when switching to the API.
-@using System.Net.Http.Json
-@inject IHttpClientFactory HttpClientFactory
-*@
+@using BlazorApp1.Services
+@inject TournamentApiClient TournamentApi
+
 
 <PageTitle>@(_info?.TournamentName ?? "Tournament Information")</PageTitle>
 
 @if (_info is { } info)
 {
     <h1>@info.TournamentName</h1>
-    <p>@FormatDateRange(info.StartDate, info.EndDate)</p>
+    <p>@FormatDateRange(DateOnly.FromDateTime(info.StartDate), DateOnly.FromDateTime(info.EndDate))</p>
 
     <h2>Scoring rules</h2>
     <MudTable T="ScoringRule" Items="@info.ScoringRules"
@@ -27,36 +24,14 @@
         </RowTemplate>
     </MudTable>
 }
-else
-{
-    <h1>Tournament Information</h1>
-    <p role="status">@(_loading ? "Loading tournament information…" : "Tournament information is unavailable.")</p>
-}
 
 @code {
-    private static readonly JsonSerializerOptions InfoJsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
-    };
-
-    private TournamentInfo? _info;
-    private bool _loading = true;
+    private TournamentInfo? _info = null;
 
     protected override async Task OnInitializedAsync()
     {
-        // API example. Replace the fixture-loading block below when enabling this.
-        // var client = HttpClientFactory.CreateClient("TournamentApi");
-        // _info = await client.GetFromJsonAsync<TournamentInfo>(
-        //     "tournaments/1/info", InfoJsonOptions);
-
-        var file = WebHostEnvironment.WebRootFileProvider.GetFileInfo("data/tournaments/1/info.json");
-        if (file.Exists)
-        {
-            await using var stream = file.CreateReadStream();
-            _info = await JsonSerializer.DeserializeAsync<TournamentInfo>(stream, InfoJsonOptions);
-        }
-
-        _loading = false;
+        // The backend returns timestamps that the view formats as calendar dates.
+        _info = await TournamentApi.GetInfoAsync(1);
     }
 
     private static string FormatDateRange(DateOnly start, DateOnly end)
@@ -73,12 +48,4 @@ else
 
         return $"{start:MMMM d, yyyy} – {end:MMMM d, yyyy}";
     }
-
-    private sealed record TournamentInfo(
-        string TournamentName,
-        DateOnly StartDate,
-        DateOnly EndDate,
-        List<ScoringRule> ScoringRules);
-
-    private sealed record ScoringRule(string PointName, int PointValue);
 }

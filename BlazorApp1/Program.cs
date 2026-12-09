@@ -1,12 +1,15 @@
 using BlazorApp1.Components.razor;
+using BlazorApp1.Services;
 using MudBlazor.Services;
 
 var builder = WebApplication.CreateBuilder(args);
 
 builder.Services.AddHttpClient("TournamentApi", client =>
 {
-    client.BaseAddress = new Uri("http://localhost:5000/");
+    client.BaseAddress = new Uri("http://localhost:5242/");
 });
+
+builder.Services.AddScoped<TournamentApiClient>();
 
 // Add services to the container.
 builder.Services.AddRazorComponents()
