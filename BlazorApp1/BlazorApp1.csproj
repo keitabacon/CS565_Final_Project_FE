@@ -2,7 +2,6 @@
 
   <PropertyGroup>
     <TargetFramework>net11.0</TargetFramework>
-    <EnableDefaultScopedCssItems>false</EnableDefaultScopedCssItems>
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <BlazorDisableThrowNavigationException>true</BlazorDisableThrowNavigationException>
@@ -15,12 +14,6 @@
   <ItemGroup>
     <!-- The active app and pages are in the razor subdirectories. -->
     <Content Remove="Components/App.razor;Components/Routes.razor;Components/Pages/*.razor;Components/Pages/TournamentComponents/*.razor" />
-  </ItemGroup>
-
-  <ItemGroup>
-    <ScopedCssInput Include="Components/Layout/css/MainLayout.razor.css" RazorComponent="Components/Layout/razor/MainLayout.razor" />
-    <ScopedCssInput Include="Components/Layout/css/NavMenu.razor.css" RazorComponent="Components/Layout/razor/NavMenu.razor" />
-    <ScopedCssInput Include="Components/Layout/css/ReconnectModal.razor.css" RazorComponent="Components/Layout/razor/ReconnectModal.razor" />
   </ItemGroup>
 
 </Project>
