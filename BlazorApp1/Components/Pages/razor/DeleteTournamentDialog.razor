@@ -1,0 +1,56 @@
+@inject IHttpClientFactory HttpClientFactory
+
+<MudDialog>
+    <DialogContent>
+        <MudText>Delete <strong>@TournamentName</strong>?</MudText>
+        <MudText>This permanently removes its schedule, registrations, venue availability, and scoring rules.</MudText>
+        @if (_error is not null)
+        {
+            <MudAlert Severity="Severity.Error">@_error</MudAlert>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@Cancel" Disabled="@_deleting">Cancel</MudButton>
+        <MudButton Color="Color.Error" Variant="Variant.Filled" OnClick="@DeleteAsync" Disabled="@_deleting">
+            Delete tournament
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
+    [Parameter] public int TournamentId { get; set; }
+    [Parameter] public string TournamentName { get; set; } = "";
+
+    private bool _deleting;
+    private string? _error;
+
+    private void Cancel() => Dialog.Cancel();
+
+    private async Task DeleteAsync()
+    {
+        if (_deleting)
+            return;
+
+        _deleting = true;
+        _error = null;
+        try
+        {
+            var client = HttpClientFactory.CreateClient("TournamentApi");
+            // The backend removes the tournament and its dependent records in one operation.
+            using var response = await client.DeleteAsync($"tournaments/{TournamentId}");
+            if (response.IsSuccessStatusCode)
+                Dialog.Close(DialogResult.Ok(true));
+            else
+                _error = $"Couldn’t delete the tournament (HTTP {(int)response.StatusCode}).";
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException)
+        {
+            _error = "Couldn’t confirm the deletion. Check the tournament list before retrying.";
+        }
+        finally
+        {
+            _deleting = false;
+        }
+    }
+}

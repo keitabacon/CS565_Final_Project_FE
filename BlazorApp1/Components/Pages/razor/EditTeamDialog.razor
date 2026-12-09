@@ -1,0 +1,129 @@
+@inject IHttpClientFactory HttpClientFactory
+
+<MudDialog>
+    <DialogContent>
+        <MudTextField @bind-Value="_teamName" Label="Team name" Disabled="@_saving" />
+        <MudTextField Value="@CoachName" Label="Coach" ReadOnly="true" />
+        <MudTextField Value="@CoachEmail" Label="Coach email" ReadOnly="true" />
+        <MudTextField @bind-Value="_ageGroup" Label="Age group" Disabled="@_saving" />
+        <MudTextField @bind-Value="_divisionName" Label="Division" Placeholder="Unassigned" Disabled="@_saving" />
+
+        @if (_error is not null)
+        {
+            <MudAlert Severity="Severity.Error">@_error</MudAlert>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@Cancel" Disabled="@_saving">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="@SaveAsync" Disabled="@_saving">Save</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
+    [Parameter] public int TeamId { get; set; }
+    [Parameter] public string TeamName { get; set; } = "";
+    [Parameter] public int CoachId { get; set; }
+    [Parameter] public string CoachName { get; set; } = "";
+    [Parameter] public string CoachEmail { get; set; } = "";
+    [Parameter] public int AgeGroupId { get; set; }
+    [Parameter] public string AgeGroup { get; set; }  = "";
+    [Parameter] public int? DivisionId { get; set; }
+    [Parameter] public string DivisionName { get; set; } = "";
+
+    private string _teamName = "";
+    private string _ageGroup = "";
+    private string _divisionName = "";
+    private bool _saving;
+    private string? _error;
+
+    private sealed record Option(int Id, string Name);
+    private sealed record EditOptions(
+        [property: System.Text.Json.Serialization.JsonPropertyName("age_groups")] List<Option> AgeGroups,
+        List<Option> Divisions);
+
+    protected override void OnInitialized()
+    {
+        _teamName = TeamName;
+        _ageGroup = AgeGroup ?? "";
+        _divisionName = DivisionName ?? "";
+    }
+
+    private static int? FindOptionId(List<Option> options, string name)
+    {
+        var matches = options
+            .Where(option => string.Equals(option.Name, name, StringComparison.OrdinalIgnoreCase))
+            .Take(2).ToList();
+
+        return matches.Count == 1 ? matches[0].Id : null;
+    }
+
+    private void Cancel() => Dialog.Cancel();
+
+    private async Task SaveAsync()
+    {
+        if (_saving)
+            return;
+
+        var teamName = _teamName.Trim();
+        var ageGroup = _ageGroup.Trim();
+        var divisionName = _divisionName.Trim();
+        if (teamName.Length == 0 || ageGroup.Length == 0)
+        {
+            _error = "Enter a team name and age group.";
+            return;
+        }
+
+        _saving = true;
+        _error = null;
+
+        try
+        {
+            var client = HttpClientFactory.CreateClient("TournamentApi");
+            int? ageGroupId = AgeGroupId;
+            int? divisionId = divisionName.Length == 0 ? 0 : DivisionId;
+            var ageGroupChanged = !string.Equals(ageGroup, AgeGroup?.Trim(), StringComparison.OrdinalIgnoreCase);
+            var divisionChanged = divisionName.Length > 0 &&
+                !string.Equals(divisionName, DivisionName?.Trim(), StringComparison.OrdinalIgnoreCase);
+
+            // Resolve edited names to IDs on save. Unchanged names already have IDs from the selected row.
+            if (ageGroupChanged || divisionChanged)
+            {
+                var options = await client.GetFromJsonAsync<EditOptions>("teams/edit-options");
+                if (options is null)
+                {
+                    _error = "Couldn’t verify the age group or division.";
+                    return;
+                }
+
+                if (ageGroupChanged)
+                    ageGroupId = FindOptionId(options.AgeGroups, ageGroup);
+                if (divisionChanged)
+                    divisionId = FindOptionId(options.Divisions, divisionName);
+            }
+
+            if (ageGroupId is null || divisionId is null)
+            {
+                _error = ageGroupId is null
+                    ? "Enter the name of an existing age group."
+                    : "Enter the name of an existing division, or leave it blank for Unassigned.";
+                return;
+            }
+
+            var payload = new { team_name = teamName, age_group_id = ageGroupId.Value, division_id = divisionId.Value };
+            using var response = await client.PatchAsJsonAsync($"teams/{TeamId}", payload);
+            if (response.IsSuccessStatusCode)
+                Dialog.Close(DialogResult.Ok(true));
+            else
+                _error = $"Couldn’t save the team (HTTP {(int)response.StatusCode}).";
+        }
+        catch (Exception error) when (error is HttpRequestException or System.Text.Json.JsonException or OperationCanceledException)
+        {
+            _error = "Couldn’t confirm the save. Check the team list before retrying.";
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+}

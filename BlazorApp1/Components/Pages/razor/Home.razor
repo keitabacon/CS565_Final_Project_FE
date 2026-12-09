@@ -1,21 +1,19 @@
 ﻿@page "/"
 @rendermode InteractiveServer
-@using System.Text.Json
-@using System.Net.Http.Json
-@inject IHttpClientFactory HttpClientFactory
-@inject Microsoft.AspNetCore.Hosting.IWebHostEnvironment WebHostEnvironment
+@using BlazorApp1.Services
+@inject TournamentApiClient TournamentApi
+@inject IDialogService DialogService
 
 <PageTitle>Teams</PageTitle>
+<MudDialogProvider />
 
 <h1>Teams</h1>
 
-<MudText HtmlTag="span">Item: @_selectedItemText</MudText>
 <MudText>Selected items (@_selectedTeams.Count): @string.Join(", ", _selectedTeams.Select(team => team.TeamName).OrderBy(name => name))</MudText>
 
 <MudTable T="Team" Items="@_teams" MultiSelection="true" SelectionChangeable="_selectionChangeable" Hover="true"
-          @bind-SelectedItems="_selectedTeams" OnRowClick="@OnRowClick" SelectOnRowClick="@_selectOnRowClick">
+          @bind-SelectedItems="_selectedTeams" SelectOnRowClick="@_selectOnRowClick">
     <HeaderContent>
-        <MudTh>Id</MudTh>
         <MudTh>Team Name</MudTh>
         <MudTh>Coach</MudTh>
         <MudTh>Coach Email</MudTh>
@@ -23,7 +21,6 @@
         <MudTh>Division</MudTh>
     </HeaderContent>
     <RowTemplate>
-        <MudTd DataLabel="Id">@context.TeamId</MudTd>
         <MudTd DataLabel="Team Name">@context.TeamName</MudTd>
         <MudTd DataLabel="Coach">@context.CoachName</MudTd>
         <MudTd DataLabel="Coach Email">@context.CoachEmail</MudTd>
@@ -34,67 +31,119 @@
         <MudTablePager PageSizeOptions="new int[] { 10, 25, 50, 100 }" />
     </PagerContent>
     <FooterContent>
-        <MudTd colspan="6">Select All</MudTd>
+        <MudTd colspan="2">Select All</MudTd>
+        <MudTd colspan="2">
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="@(SelectedTeam is null)"
+                       OnClick="@OpenEditTeamAsync">Edit Team</MudButton>
+        </MudTd>
+        <MudTd colspan="2">
+            <MudButton Variant="Variant.Outlined" Color="Color.Error" Disabled="@(SelectedTeam is null)"
+                       OnClick="@OpenDeleteTeamAsync">Delete Team</MudButton>
+        </MudTd>
     </FooterContent>
 </MudTable>
 <MudSwitch @bind-Value="_selectOnRowClick" Color="Color.Primary">Select on row click</MudSwitch>
 <MudSwitch @bind-Value="_selectionChangeable" Color="Color.Primary">Selection is changeable</MudSwitch>
 
-<MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@(() => _createSchedule())">Create Schedule</MudButton>
-@code {
-    private static readonly JsonSerializerOptions TeamJsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
-    };
+<MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="@OpenCreateTeamAsync">Create Team</MudButton>
+<MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="@(_selectedTeams.Count < 2)" OnClick="@OpenCreateScheduleAsync">Create Schedule</MudButton>
+@if (_scheduleCreated)
+{
+    <MudAlert Severity="Severity.Success">Schedule created.</MudAlert>
+}
 
+@code {
     private HashSet<Team> _selectedTeams = [];
     private IReadOnlyList<Team> _teams = [];
     private bool _selectOnRowClick = true;
     private bool _selectionChangeable = true;
-    private string _selectedItemText = "No row clicked";
 
-    protected override async Task OnInitializedAsync()
+    private bool _scheduleCreated;
+    // Home uses tournament 1 for schedule creation and for the context of the teams list.
+    private const int TournamentId = 1;
+
+    private Team? SelectedTeam => _selectedTeams.Count == 1 ? _selectedTeams.Single() : null;
+
+    protected override Task OnInitializedAsync() => LoadTeamsAsync();
+
+    private async Task LoadTeamsAsync()
     {
-        var file = WebHostEnvironment.WebRootFileProvider.GetFileInfo("data/tournaments/1/teams.json");
-        await using var stream = file.CreateReadStream();
-        var response = await JsonSerializer.DeserializeAsync<TeamsResponse>(stream, TeamJsonOptions);
-        _teams = response?.Teams ?? [];
-
-        // API Call to for teams
-        //var httpClient = HttpClientFactory.CreateClient("TournamentApi");
-        //var response = await httpClient.GetFromJsonAsync<TeamsResponse>(
-        //    "tournaments/1/teams", TeamJsonOptions);
+        _teams = await TournamentApi.GetTeamsAsync(TournamentId);
     }
 
-    private void OnRowClick(TableRowClickEventArgs<Team> args)
-    {
-        if (args.Item is { } team)
-        {
-            _selectedItemText = $"{team.TeamName} ({team.TeamId})";
-        }
-    }
-
-    private sealed record TeamsResponse(List<Team> Teams);
-
-    private sealed record Team(
-        int TeamId,
-        string TeamName,
-        string CoachName,
-        string CoachEmail,
-        string AgeGroup,
-        string? DivisionName);
-
-    private async Task _createSchedule()
+    private async Task OpenCreateScheduleAsync()
     {
         if (_selectedTeams.Count < 2)
-        {
-            _selectedItemText = "Select at least two teams to create a schedule.";
             return;
-        }
-        // API Call to create schedule
-        //var httpClient = HttpClientFactory.CreateClient("TournamentApi");
-        //var response = await httpClient.GetFromJsonAsync<TeamsResponse>(
-        //    "tournaments/1/schedule", TeamJsonOptions);
-        _selectedItemText = $"Schedule created for {_selectedTeams.Count} teams.";
+
+        _scheduleCreated = false;
+        // Capture the selection once so the preview names and submitted IDs describe the same teams.
+        var teams = _selectedTeams.OrderBy(team => team.TeamName).ThenBy(team => team.TeamId).ToArray();
+        var parameters = new DialogParameters<CreateScheduleDialog>
+        {
+            { dialog => dialog.TournamentId, TournamentId },
+            { dialog => dialog.TeamNames, teams.Select(team => team.TeamName).ToArray() },
+            { dialog => dialog.TeamIds, teams.Select(team => team.TeamId).ToArray() }
+        };
+
+        var dialog = await DialogService.ShowAsync<CreateScheduleDialog>(
+            "Teams for this schedule", parameters, new DialogOptions { BackdropClick = false });
+        _scheduleCreated = await dialog.Result is { Canceled: false };
+    }
+
+    private async Task OpenCreateTeamAsync()
+    {
+        var dialog = await DialogService.ShowAsync<CreateTeamDialog>(
+            "Create team", new DialogOptions { BackdropClick = false });
+        await RefreshAfterDialogAsync(dialog);
+    }
+
+    private async Task OpenEditTeamAsync()
+    {
+        if (SelectedTeam is not { } team)
+            return;
+
+        var parameters = new DialogParameters<EditTeamDialog>
+        {
+            { dialog => dialog.TeamId, team.TeamId },
+            { dialog => dialog.TeamName, team.TeamName },
+            { dialog => dialog.AgeGroupId, team.AgeGroupId },
+            { dialog => dialog.CoachId, team.CoachId },
+            { dialog => dialog.CoachName, team.CoachName },
+            { dialog => dialog.CoachEmail, team.CoachEmail },
+            { dialog => dialog.AgeGroup, team.AgeGroup },
+            { dialog => dialog.DivisionId, team.DivisionId },
+            { dialog => dialog.DivisionName, team.DivisionName }
+        };
+
+        var dialog = await DialogService.ShowAsync<EditTeamDialog>(
+            "Edit team", parameters, new DialogOptions { BackdropClick = false, FullWidth = true, MaxWidth = MaxWidth.Small });
+        await RefreshAfterDialogAsync(dialog);
+    }
+
+    private async Task OpenDeleteTeamAsync()
+    {
+        if (SelectedTeam is not { } team)
+            return;
+
+        var parameters = new DialogParameters<DeleteTeamDialog>
+        {
+            { dialog => dialog.TeamId, team.TeamId },
+            { dialog => dialog.TeamName, team.TeamName }
+        };
+
+        var dialog = await DialogService.ShowAsync<DeleteTeamDialog>(
+            "Delete team", parameters, new DialogOptions { BackdropClick = false });
+        await RefreshAfterDialogAsync(dialog);
+    }
+
+    private async Task RefreshAfterDialogAsync(IDialogReference dialog)
+    {
+        if (await dialog.Result is not { Canceled: false })
+            return;
+
+        // Reload after a successful mutation so the table uses fresh data and selection state.
+        _selectedTeams = [];
+        await LoadTeamsAsync();
     }
 }

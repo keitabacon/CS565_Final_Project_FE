@@ -1,80 +1,90 @@
 ﻿@page "/tournament"
 @rendermode InteractiveServer
-@using System.Text.Json
-@using BlazorApp1.Components.Pages.TournamentComponents
-@inject Microsoft.AspNetCore.Hosting.IWebHostEnvironment WebHostEnvironment
-@*
-@using System.Net.Http.Json
-@inject IHttpClientFactory HttpClientFactory
-
-@rendermode @(new InteractiveServerRenderMode(prerender: false))
-*@
+@using BlazorApp1.Services
+@inject TournamentApiClient TournamentApi
+@inject IDialogService DialogService
 
 <PageTitle>Tournament</PageTitle>
+<MudDialogProvider />
 
-@if (_tournament is { } tournament && _gamesByDate is { } gamesByDate)
-{
-    <h1>@tournament.TournamentName</h1>
+<h1>Tournament games</h1>
 
-    <TournamentSchedule StartDate="@tournament.StartDate" EndDate="@tournament.EndDate"
-                        GamesByDate="@gamesByDate" />
-}
-else
-{
-    <h1>Tournament</h1>
-    <p role="status">@(_loading ? "Loading the tournament schedule…" : "The tournament schedule is unavailable.")</p>
-}
+<label for="tournament-picker">Tournament</label>
+<select id="tournament-picker" @bind="_selectedTournamentId" @bind:after="LoadMatchesAsync"
+        disabled="@(_loading || _tournaments.Count == 0)">
+    @if (_tournaments.Count == 0)
+    {
+        <option value="0">@(_loading ? "Loading tournaments…" : "No tournaments available")</option>
+    }
+    @foreach (var tournament in _tournaments)
+    {
+        <option value="@tournament.TournamentId">@tournament.TournamentName</option>
+    }
+</select>
+
+<MudButton Color="Color.Error" Variant="Variant.Outlined" OnClick="@OpenDeleteDialogAsync"
+           Disabled="@(_loading || _selectedTournamentId == 0)">Delete Tournament</MudButton>
+
+<MudTable T="Match" Items="@_matches" Loading="@_loading">
+    <HeaderContent>
+        <MudTh>Match</MudTh>
+        <MudTh>Venue</MudTh>
+        <MudTh>Start</MudTh>
+        <MudTh>End</MudTh>
+    </HeaderContent>
+    <RowTemplate>
+        <MudTd DataLabel="Match">@context.HomeTeamName vs. @context.AwayTeamName</MudTd>
+        <MudTd DataLabel="Venue">@context.VenueName</MudTd>
+        <MudTd DataLabel="Start">@context.StartTime.ToLocalTime().ToString("MMM d, h:mm tt")</MudTd>
+        <MudTd DataLabel="End">@context.EndTime.ToLocalTime().ToString("MMM d, h:mm tt")</MudTd>
+    </RowTemplate>
+    <NoRecordsContent>
+        <MudText>No games have been scheduled.</MudText>
+    </NoRecordsContent>
+</MudTable>
 
 @code {
-    private static readonly JsonSerializerOptions TournamentJsonOptions = new()
-    {
-        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
-    };
-
-    private TournamentResponse? _tournament;
-    private ILookup<DateOnly, ScheduledGame>? _gamesByDate;
+    private List<TournamentSummary> _tournaments = [];
+    private List<Match> _matches = [];
+    private int _selectedTournamentId;
     private bool _loading = true;
 
-    protected override async Task OnInitializedAsync()
+    protected override Task OnInitializedAsync() => LoadTournamentsAsync();
+
+    private async Task LoadTournamentsAsync()
     {
-        // API example. 
-        // var client = HttpClientFactory.CreateClient("TournamentApi");
-        // _tournament = await client.GetFromJsonAsync<TournamentResponse>(
-        //     "tournaments/1", TournamentJsonOptions);
+        _loading = true;
+        _tournaments = await TournamentApi.GetTournamentsAsync();
 
-        var file = WebHostEnvironment.WebRootFileProvider.GetFileInfo("data/tournaments/1/tournament.json");
-        if (file.Exists)
-        {
-            await using var stream = file.CreateReadStream();
-            _tournament = await JsonSerializer.DeserializeAsync<TournamentResponse>(stream, TournamentJsonOptions);
-            if (_tournament is { } tournament)
-            {
-                _gamesByDate = tournament.Matches
-                    .OrderBy(match => match.StartTime)
-                    .ThenBy(match => match.MatchId)
-                    .ToLookup(
-                        match => DateOnly.FromDateTime(match.StartTime.DateTime),
-                        match => new ScheduledGame(
-                            $"{match.StartTime:h:mm tt} – {match.EndTime:h:mm tt}",
-                            $"{match.HomeTeamName} vs. {match.AwayTeamName}",
-                            match.VenueName));
-            }
-        }
+        // After deletion, keep the selection only if it is still in the refreshed list.
+        _selectedTournamentId = _tournaments.Find(tournament => tournament.TournamentId == _selectedTournamentId)?.TournamentId
+            ?? _tournaments.FirstOrDefault()?.TournamentId
+            ?? 0;
 
+        await LoadMatchesAsync();
+    }
+
+    private async Task LoadMatchesAsync()
+    {
+        _loading = true;
+        _matches = _selectedTournamentId == 0 ? [] : await TournamentApi.GetMatchesAsync(_selectedTournamentId);
         _loading = false;
     }
 
-    private sealed record TournamentResponse(
-        string TournamentName,
-        DateOnly StartDate,
-        DateOnly EndDate,
-        List<Match> Matches);
+    private async Task OpenDeleteDialogAsync()
+    {
+        var tournament = _tournaments.Find(item => item.TournamentId == _selectedTournamentId);
+        if (tournament is null)
+            return;
 
-    private sealed record Match(
-        int MatchId,
-        string HomeTeamName,
-        string AwayTeamName,
-        string VenueName,
-        DateTimeOffset StartTime,
-        DateTimeOffset EndTime);
+        var parameters = new DialogParameters<DeleteTournamentDialog>
+        {
+            { dialog => dialog.TournamentId, tournament.TournamentId },
+            { dialog => dialog.TournamentName, tournament.TournamentName }
+        };
+        var dialog = await DialogService.ShowAsync<DeleteTournamentDialog>(
+            "Delete tournament", parameters, new DialogOptions { BackdropClick = false });
+        if (await dialog.Result is { Canceled: false })
+            await LoadTournamentsAsync();
+    }
 }

@@ -1,0 +1,75 @@
+@inject IHttpClientFactory HttpClientFactory
+
+<MudDialog>
+    <DialogContent>
+        <MudTextField @bind-Value="_name" Label="Team name" Disabled="@_saving" />
+        <MudNumericField T="int?" @bind-Value="_coachId" Label="Coach ID" Min="1" Disabled="@_saving" />
+        <MudNumericField T="int?" @bind-Value="_ageGroupId" Label="Age group ID" Min="1" Disabled="@_saving" />
+        <MudNumericField T="int?" @bind-Value="_divisionId" Label="Division ID (optional)" Min="1" Disabled="@_saving" />
+
+        @if (_error is not null)
+        {
+            <MudAlert Severity="Severity.Error">@_error</MudAlert>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@Cancel" Disabled="@_saving">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="@CreateAsync" Disabled="@_saving">
+            @(_saving ? "Creating…" : "Create team")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
+
+    private string _name = "";
+    private int? _coachId;
+    private int? _ageGroupId;
+    private int? _divisionId;
+    private string? _error;
+    private bool _saving;
+
+    private void Cancel() => Dialog.Cancel();
+
+    private async Task CreateAsync()
+    {
+        if (_saving)
+            return;
+
+        if (string.IsNullOrWhiteSpace(_name) || _coachId is null or <= 0 ||
+            _ageGroupId is null or <= 0 || _divisionId is <= 0)
+        {
+            _error = "Enter a team name and valid IDs. You can leave the division blank.";
+            return;
+        }
+
+        _saving = true;
+        _error = null;
+        try
+        {
+            // The create endpoint uses underscore-prefixed JSON keys, with null for an unassigned division.
+            var payload = new
+            {
+                _name = _name.Trim(),
+                _coach_id = _coachId.Value,
+                _age_group_id = _ageGroupId.Value,
+                _division_id = _divisionId
+            };
+            var client = HttpClientFactory.CreateClient("TournamentApi");
+            using var response = await client.PostAsJsonAsync("teams/create", payload);
+            if (response.IsSuccessStatusCode)
+                Dialog.Close(DialogResult.Ok(true));
+            else
+                _error = $"Couldn’t create the team (HTTP {(int)response.StatusCode}).";
+        }
+        catch (Exception error) when (error is HttpRequestException or OperationCanceledException)
+        {
+            _error = "Couldn’t confirm team creation. Check the team list before retrying.";
+        }
+        finally
+        {
+            _saving = false;
+        }
+    }
+}

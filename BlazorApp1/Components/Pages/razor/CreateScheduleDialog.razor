@@ -1,0 +1,213 @@
+@using System.Text.Json
+@using BlazorApp1.Services
+@inject TournamentApiClient TournamentApi
+@inject IHttpClientFactory HttpClientFactory
+
+<MudDialog>
+    <DialogContent>
+        <MudText Typo="Typo.subtitle1">Selected teams</MudText>
+        @if (TeamNames.Count > 10)
+        {
+            <p>@TeamNames.Count teams selected.</p>
+        }
+        else
+        {
+            <ul>
+                @foreach (var teamName in TeamNames)
+                {
+                    <li>@teamName</li>
+                }
+            </ul>
+        }
+
+        @if (_tournaments.Count > 0)
+        {
+            <label for="schedule-tournament">Tournament</label>
+            <select id="schedule-tournament" @bind="_tournamentId" @bind:after="LoadVenuesAsync"
+                    disabled="@(_loading || _submitting)">
+                @foreach (var tournament in _tournaments)
+                {
+                    <option value="@tournament.TournamentId">@tournament.TournamentName</option>
+                }
+            </select>
+            <MudTextField @bind-Value="_newTournamentName" Label="New tournament name (optional)"
+                          HelperText="Enter a name to create a new tournament using the selected tournament’s dates and venues."
+                          Disabled="@(_loading || _submitting)" />
+        }
+
+        @if (_loading)
+        {
+            <p role="status">Loading tournament options…</p>
+        }
+        else if (_venues.Count > 0)
+        {
+            <fieldset disabled="@_submitting">
+                <legend>Venues</legend>
+                @foreach (var venue in _venues)
+                {
+                    <div @key="venue.VenueId">
+                        <label>
+                            <input type="checkbox" @bind="venue.Selected" />
+                            @venue.VenueName
+                        </label>
+                    </div>
+                }
+            </fieldset>
+
+            <MudText Typo="Typo.subtitle1">Round robin settings</MudText>
+            <MudNumericField T="int" @bind-Value="_duration" Label="Match duration (minutes)" Min="1" Disabled="@_submitting" />
+            <MudNumericField T="int" @bind-Value="_buffer" Label="Venue buffer (minutes)" Min="0" Disabled="@_submitting" />
+            <MudNumericField T="int" @bind-Value="_rest" Label="Team rest (minutes)" Min="0" Disabled="@_submitting" />
+            <MudTextField @bind-Value="_timezone" Label="Time zone (IANA name)" Disabled="@_submitting" />
+        }
+
+        @if (_error is not null)
+        {
+            <MudAlert Severity="Severity.Error">@_error</MudAlert>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@Close" Disabled="@_submitting">Cancel</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="@ConfirmAsync"
+                   Disabled="@(_loading || _submitting || !_venues.Any(venue => venue.Selected))">
+            @(_submitting ? "Submitting…" : "Confirm")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance Dialog { get; set; } = null!;
+    [Parameter] public IReadOnlyList<string> TeamNames { get; set; } = [];
+    [Parameter] public IReadOnlyList<int> TeamIds { get; set; } = [];
+    [Parameter] public int TournamentId { get; set; }
+
+    private List<TournamentSummary> _tournaments = [];
+    private List<VenueChoice> _venues = [];
+    private int _tournamentId;
+    private int _duration = 90;
+    private int _buffer = 15;
+    private int _rest = 30;
+    private string _timezone = "America/Los_Angeles";
+    private string _newTournamentName = "";
+    private bool _loading;
+    private bool _submitting;
+    private string? _error;
+
+    private sealed record VenueChoice(int VenueId, string VenueName)
+    {
+        public bool Selected { get; set; } = true;
+    }
+
+    private sealed record ScheduleError(string? Error);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _loading = true;
+        try
+        {
+            _tournaments = await TournamentApi.GetTournamentsAsync();
+            if (_tournaments.Count == 0)
+            {
+                _error = "There are no tournaments to schedule.";
+                return;
+            }
+
+            _tournamentId = _tournaments.Any(tournament => tournament.TournamentId == TournamentId)
+                ? TournamentId : _tournaments[0].TournamentId;
+            await LoadVenuesAsync();
+        }
+        catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException)
+        {
+            _error = "Couldn’t load tournaments.";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task LoadVenuesAsync()
+    {
+        _loading = true;
+        _error = null;
+        _venues = [];
+        try
+        {
+            var venues = await TournamentApi.GetVenuesAsync(_tournamentId);
+            // Start with all available venues checked for the selected tournament.
+            _venues = venues.DistinctBy(venue => venue.VenueId)
+                .Select(venue => new VenueChoice(venue.VenueId, venue.VenueName)).ToList();
+            if (_venues.Count == 0)
+                _error = "This tournament has no venues with availability.";
+        }
+        catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException)
+        {
+            _error = "Couldn’t load venues for this tournament.";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void Close() => Dialog.Cancel();
+
+    private async Task ConfirmAsync()
+    {
+        if (_loading || _submitting)
+            return;
+
+        var venueIds = _venues.Where(venue => venue.Selected).Select(venue => venue.VenueId).ToArray();
+        if (TeamIds.Count < 2 || venueIds.Length == 0 || _duration <= 0 ||
+            _buffer < 0 || _rest < 0 || string.IsNullOrWhiteSpace(_timezone))
+        {
+            _error = "Choose teams and venues and enter valid schedule settings.";
+            return;
+        }
+
+        // A name creates a new tournament. A blank name schedules the selected tournament.
+        var payload = new
+        {
+            tournament_name = string.IsNullOrWhiteSpace(_newTournamentName) ? null : _newTournamentName.Trim(),
+            team_ids = TeamIds,
+            venue_ids = venueIds,
+            schedule_settings = new
+            {
+                format = "round_robin",
+                match_duration_minutes = _duration,
+                buffer_minutes = _buffer,
+                minimum_rest_minutes = _rest,
+                timezone = _timezone.Trim()
+            }
+        };
+
+        _submitting = true;
+        _error = null;
+        try
+        {
+            var client = HttpClientFactory.CreateClient("TournamentApi");
+            using var response = await client.PostAsJsonAsync($"tournaments/{_tournamentId}/schedule", payload);
+            if (response.IsSuccessStatusCode)
+            {
+                Dialog.Close(DialogResult.Ok(true));
+                return;
+            }
+
+            _error = $"Couldn’t create the schedule (HTTP {(int)response.StatusCode}).";
+            if (response.StatusCode is System.Net.HttpStatusCode.BadRequest or System.Net.HttpStatusCode.Conflict)
+            {
+                var message = await response.Content.ReadFromJsonAsync<ScheduleError>();
+                if (!string.IsNullOrWhiteSpace(message?.Error))
+                    _error = message.Error;
+            }
+        }
+        catch (Exception error) when (error is HttpRequestException or JsonException or OperationCanceledException)
+        {
+            _error ??= "Couldn’t confirm schedule creation. Check the tournament before retrying.";
+        }
+        finally
+        {
+            _submitting = false;
+        }
+    }
+}
